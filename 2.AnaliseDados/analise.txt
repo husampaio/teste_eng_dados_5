@@ -1,0 +1,27 @@
+1) Identifique os 5 clientes que mais sofreram atualizações na base.
+	
+Para identificar os 5 clientes que mais sofreram alterações na base é necessário definir o que identifica unicamente um cliente. A regra de negócio definida nos daria essa resposta. O código de cliente pode ser único por país ou por tipo de pessoa, por exemplo, ou até por uma combinação dos três. Com os dados que temos não fica claro se um código repetido na base é uma atualização daquele cliente ou um outro cliente que pode coexistir com o primeiro. Para o mesmo código temos linhas completamente diferentes, com alterações, inclusive, em data de nascimento, nome e país. Em resumo, o código de cliente não identifica unicamente um cliente.
+Além disso, não temos nenhuma combinação de colunas que possa nos garantir essa identificação. Mesmo combinando o código de cliente com tipo de pessoa ou país, por exemplo.
+
+Dado o cenário, temos algumas respostas possíveis. Se considerarmos que o código por si só deve ser único, e que os valores repetidos são atualizações legítimas. Os clientes com mais alterações são os seguintes:
+878 - 5 registros/4 alterações
+479 - 5 registros/4 alterações
+396 - 5 registros/4 alterações
+855 - 4 registros/3 alterações
+
+Em quinto lugar apareceriam os códigos abaixo com 3 registros/2 alterações em cada
+620,177,71,502,127,93,972,227,925,516,850,464,980,663,503,632
+
+Se considerarmos que os códigos de cliente são únicos por tipo de pessoa, ou seja, que podemos ter um mesmo código para uma PF e uma PJ, porém a repetição do código para o mesmo tipo de pessoa representa uma atualização, o cliente com mais atualizações é o de código 396_PJ com 4 registros/3 alterações. Empatados na sequência ficam os seguintes códigos com 3 registros/2 alterações em cada:
+177_PJ, 878_PF, 855_PF, 479_PF, 71_PF, 127_PF.
+
+Outra interpretação é de que os códigos devem ser únicos por país, mas podem se repetir entre países diferentes. Nesse caso todos os clientes na base são únicos, e não houve nenhuma atualização. 
+
+
+2) Calcule a média de idade dos clientes.
+
+Dados os pontos já mencionados, algumas possibilidades são:
+a) Considerando que todos os clientes na base são únicos: 51,07 anos
+b) Considerando apenas cod_cliente mais atual e que os antigos são valores errados/desatualizados: 52,01 anos
+c) Considerando apenas o cod_cliente mais atual e somente pessoas físicas: 51,88 anos
+d) Considerando todos os clientes PF e também que todos os clientes são únicos: 51,71 anos
