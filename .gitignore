@@ -1,0 +1,21 @@
+# Outputs locais de testes (Bronze/Silver Parquets e Spark event logs)
+output_local/
+
+# Artefatos locais do Apache Spark / Hive Metastore
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Python / Testes / Jupyter
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Terraform (Desafio 6)
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl

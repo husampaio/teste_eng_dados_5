@@ -1,0 +1,63 @@
+================================================================================
+DESAFIO 2 - ANÁLISE DOS DADOS (clientes_sinteticos.csv)
+================================================================================
+
+Como reproduzir interativamente (Notebook Spark SQL)
+----------------------------------------------------
+- Notebook: `2.AnaliseDados/analise_exploratoria.ipynb`
+- Pré-requisitos: Docker em execução, porta 8888 livre e ~5 GB em disco
+  (não é necessário instalar Python, Java ou Spark localmente).
+- Comando (executar na raiz de `teste_eng_dados_5`):
+    # PowerShell (Windows)
+    docker run --rm -p 127.0.0.1:8888:8888 -v "${PWD}:/home/jovyan/work" quay.io/jupyter/pyspark-notebook start-notebook.py --IdentityProvider.token=""
+
+  Acessar http://localhost:8888 e abrir `work/2.AnaliseDados/analise_exploratoria.ipynb`.
+
+--------------------------------------------------------------------------------
+VISÃO GERAL DA BASE
+--------------------------------------------------------------------------------
+- Total de registros no CSV : 500 (0 linhas 100% idênticas; 0 nulos nos campos-chave)
+- Clientes únicos           : 397
+- Período de atualização    : 2024-04-05 a 2025-04-04
+
+--------------------------------------------------------------------------------
+1. OS 5 CLIENTES QUE MAIS SOFRERAM ATUALIZAÇÕES NA BASE
+--------------------------------------------------------------------------------
+Critério: contagem de registros distintos (`SELECT DISTINCT *` + `COUNT(*)`),
+pois com `dt_atualizacao` em granularidade diária (DATE) um cliente pode ter
+mais de uma atualização válida no mesmo dia — apenas linhas 100% idênticas
+seriam descartadas. Desempate: `ultima_atualizacao DESC, cod_cliente ASC`.
+
+Pos | cod_cliente | Total de registros | Atualizações pós-criação | Última atualização
+----+-------------+--------------------+--------------------------+-------------------
+ 1  | 396         | 5                  | 4                        | 2025-04-02
+ 2  | 878         | 5                  | 4                        | 2025-03-30
+ 3  | 479         | 5                  | 4                        | 2024-08-16
+ 4  | 855         | 4                  | 3                        | 2024-12-15
+ 5  | 227         | 3                  | 2                        | 2025-04-04
+
+Nota de empate na 5ª posição: há 16 clientes empatados com 3 registros (2
+atualizações pós-criação). Além do `227` (atualização mais recente), empatam:
+980, 503, 502, 972, 93, 464, 177, 850, 71, 516, 127, 663, 925, 632 e 620.
+
+--------------------------------------------------------------------------------
+2. MÉDIA DE IDADE DOS CLIENTES
+--------------------------------------------------------------------------------
+Critério: deduplicação por `cod_cliente` mantendo a última `dt_atualizacao`
+(`ROW_NUMBER() OVER (PARTITION BY cod_cliente ORDER BY dt_atualizacao DESC)`)
+antes de calcular o `AVG`, evitando peso maior para clientes mais atualizados.
+
+Resultado (397 clientes únicos, ref. CURRENT_DATE = 2026-12-20):
+- Média de idade (decimal)        : 52,63 anos
+- Média de idade (anos completos) : 52,13 anos
+
+Notas metodológicas:
+- Data de referência: como `CURRENT_DATE()` varia com o dia da execução, para
+  referência fixa na data máxima da base (`2025-04-04`, onde as idades variam
+  exatamente entre 18 e 80 anos), a média é 50,92 anos (decimal) / 50,41 anos
+  (anos completos).
+- Base bruta (500 linhas, sem deduplicar): 51,61 anos (decimal) / 51,10 anos
+  (anos completos) em 2026-12-20.
+- PF vs. PJ: o dataset sintético preenche `dt_nascimento_cliente` também para
+  registros PJ (199 na base deduplicada). Considerando apenas os 198 PF, a
+  média em 2026-12-20 é 52,40 anos (decimal) / 51,89 anos (anos completos).

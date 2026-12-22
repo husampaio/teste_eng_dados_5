@@ -1,0 +1,192 @@
+================================================================================
+DESAFIO 3 - DESENHO DE ARQUITETURA (CDC MYSQL + DATA LAKE MEDALHÃO NA AWS)
+================================================================================
+
+Artefatos desta etapa
+---------------------
+- Diagrama (imagem)   : `3.DesenhodeArquitetura/arquitetura_aws.jpg`
+- Diagrama (editável) : `3.DesenhodeArquitetura/arquitetura_aws.drawio`
+- Documentação        : `3.DesenhodeArquitetura/explicacao.txt`
+
+--------------------------------------------------------------------------------
+1. VISÃO GERAL DA ARQUITETURA
+--------------------------------------------------------------------------------
+A arquitetura proposta é 100% cloud-native, serverless e orientada a FinOps na
+AWS (região `sa-east-1` — São Paulo), desenhada seguindo os 6 pilares do AWS
+Well-Architected Framework (Data Analytics Lens).
+
+O desenho separa explicitamente o Plano de Dados (ingestão, armazenamento,
+processamento, qualidade e consumo) do Plano de Plataforma (CI/CD, IaC,
+segurança e observabilidade), com isolamento de rede em VPC privada e
+governança de acesso a nível de usuário, coluna e linha (LGPD).
+
+Fluxo resumido de ponta a ponta:
+  MySQL (Binlog ROW) -> AWS DMS (Full Load + CDC) -> VPC Gateway Endpoint ->
+  S3 Landing/Raw (Parquet I/U/D) -> EventBridge -> Step Functions ->
+  AWS Glue 5.0 + Glue Data Quality -> S3 Bronze / Silver / Gold (Apache Iceberg)
+  [Reprovados -> S3 Quarentena] -> Glue Data Catalog + Lake Formation ->
+  Amazon Athena / Amazon QuickSight
+
+--------------------------------------------------------------------------------
+2. DETALHAMENTO POR ZONA ARQUITETURAL
+--------------------------------------------------------------------------------
+
+2.1. Zona 1 — Origem e Ingestão CDC (VPC > Subnets Privadas)
+------------------------------------------------------------
+- Fonte de Dados (Amazon Aurora MySQL ou Amazon RDS MySQL):
+  Banco relacional hospedado em Subnet Privada com o Binary Log configurado em
+  formato `ROW` (`binlog_format = ROW`). O formato `ROW` registra o estado exato
+  de cada linha alterada (`INSERT`, `UPDATE`, `DELETE`), garantindo fidelidade
+  total na replicação. Em cenários de alta volumetria transacional, a leitura
+  pode ser direcionada a uma Read Replica para zerar disputa de recursos com a
+  aplicação de produção.
+
+- Gestão de Credenciais (AWS Secrets Manager):
+  Armazena e rotaciona automaticamente as credenciais do MySQL, eliminando
+  senhas estáticas em código ou variáveis de ambiente. O acesso pelo DMS ocorre
+  via IAM Role com menor privilégio.
+
+- Ingestão CDC (AWS DMS — Database Migration Service):
+  Executa em Subnet Privada realizando primeiro a carga inicial (`Full Load`) e,
+  em seguida, a captura contínua de mudanças (`Log-based CDC`) de forma
+  assíncrona sobre o binlog. Por não utilizar triggers nem queries pesadas no
+  banco de origem, evita travar transações de cadastro de clientes e captura
+  inclusive exclusões físicas (`DELETE`) e múltiplas atualizações no mesmo dia.
+
+- Tráfego Privado (VPC Gateway Endpoint para S3):
+  Garante que o tráfego de escrita do DMS (e posteriormente dos Glue Jobs) até
+  o Amazon S3 permaneça inteiramente dentro da rede privada da AWS, sem passar
+  pela internet pública e sem gerar custo de transferência via NAT Gateway.
+
+2.2. Zona 2 — Armazenamento (Data Lake Amazon S3) e Orquestração Serverless
+---------------------------------------------------------------------------
+O Data Lake no Amazon S3 utiliza criptografia em repouso (SSE-KMS) e segue a
+Arquitetura Medalhão estruturada em 5 áreas explícitas:
+
+- Landing / Raw:
+  Recebe do DMS os arquivos em formato Parquet contendo o payload alterado e os
+  metadados de CDC (`Op = I/U/D` e timestamp da transação).
+
+- Bronze (`s3://bucket-bronze/tabela_cliente_landing`, partição `anomesdia`):
+  Persiste os dados brutos padronizados (schema explícito, nomes em maiúsculo e
+  padronização de nomenclatura de colunas, conforme `1.ETL/script.py`), mantendo
+  o histórico completo de eventos para auditoria e reprocessamento.
+
+- Silver (`s3://bucket-silver/tb_cliente` — formato aberto Apache Iceberg):
+  Armazena os dados limpos, deduplicados (mantendo a última `dt_atualizacao` de
+  cada `cod_cliente`) e com validações de domínio aplicadas (ex.: padronização
+  de telefone `(NN)NNNNN-NNNN`). O Apache Iceberg atua como camada de tabela
+  sobre os arquivos Parquet no S3, habilitando transações ACID, `MERGE INTO`
+  nativo (aplicando `I/U/D` do CDC sem reescrever partições inteiras),
+  Time Travel (rollback e auditoria) e Schema Evolution.
+
+- Gold (formato aberto Apache Iceberg):
+  Disponibiliza tabelas agregadas e modeladas para negócio/analytics (ex.: visão
+  consolidada de clientes PF/PJ, faixa etária, histórico de atualizações e KPIs),
+  otimizadas para consultas rápidas.
+
+- Quarentena (Data Quality):
+  Prefixo/bucket dedicado para receber registros reprovados nas regras de
+  qualidade, isolando inconsistências antes da camada Gold e permitindo análise
+  e reprocessamento controlado.
+
+- Orquestração (Amazon EventBridge + AWS Step Functions):
+  * Amazon EventBridge: suporta tanto disparo orientado a eventos (`S3 Event
+    Notification` para micro-batch) quanto disparo agendado (`EventBridge
+    Scheduler` para janela batch diária), adaptando a latência à necessidade de
+    negócio sem alterar a arquitetura.
+  * AWS Step Functions: máquina de estados serverless que coordena a execução
+    sequencial dos Glue Jobs (Landing -> Bronze -> Silver -> Data Quality ->
+    Gold), gerencia políticas de retry com backoff exponencial, avalia o
+    resultado da qualidade (`Choice`) e direciona falhas para alertas e DLQ.
+
+2.3. Zona 3 — Processamento ETL, Data Quality e Governança de Acesso
+--------------------------------------------------------------------
+- Processamento ETL & Qualidade (AWS Glue 5.0 + AWS Glue Data Quality):
+  * Os Glue Jobs (Apache Spark 3.5 / Python 3.11, workers `G.1X` com Auto
+    Scaling, alinhados ao Terraform da etapa `6.InfraAsCode/script.tf`) rodam
+    em Subnet Privada, comunicando-se com o S3 via VPC Gateway Endpoint.
+  * O AWS Glue Data Quality (complementando as dimensões implementadas em
+    `4.DataQuality/script_data_quality.py`: completude, unicidade, validade,
+    consistência e atualidade) atua como quality gate na camada Silver:
+      - Fluxo válido   : registros aprovados seguem para agregação na Gold.
+      - Fluxo inválido : registros reprovados são desviados para a Quarentena
+        no S3 e geram alerta operacional.
+
+- Catálogo e Governança a Nível de Usuário (Glue Data Catalog + Lake Formation):
+  * AWS Glue Data Catalog centraliza os metadados, schemas e partições das
+    tabelas Bronze, Silver e Gold (incluindo metadados nativos Iceberg).
+  * AWS Lake Formation atende diretamente ao requisito de governança a nível de
+    usuário, aplicando controle de acesso centralizado (RBAC/LF-TBAC) sobre as
+    camadas Silver e Gold em granularidade de banco, tabela, coluna (ex.:
+    ocultação/restrição de dados sensíveis PII como telefone e documento para
+    conformidade com a LGPD) e linha (row-level security).
+  * Consumidores Finais: analistas e áreas de negócio consultam os dados
+    governados via Amazon Athena (SQL serverless) e Amazon QuickSight (BI),
+    herdando automaticamente as políticas definidas no Lake Formation.
+
+2.4. Zona 4 — Plano de Plataforma (CI/CD, Segurança e Observabilidade)
+----------------------------------------------------------------------
+- CI/CD & Infraestrutura como Código (fora da AWS Cloud até o deploy):
+  O repositório no GitHub aciona pipelines no GitHub Actions que executam lint
+  e os testes unitários (`5.TesteUnitario/unit_test.py`) antes de qualquer
+  implantação. Após validação, o deploy ocorre via autenticação federada
+  (OIDC / IAM Role, sem chaves estáticas), publicando os scripts PySpark no S3
+  e executando Terraform (`6.InfraAsCode/`) com estado remoto no S3 (`tfstate`).
+
+- Segurança, Criptografia e Observabilidade (Transversal):
+  * AWS IAM: políticas de menor privilégio (Least Privilege) entre serviços.
+  * AWS KMS: gestão centralizada de chaves para criptografia em repouso no S3 e
+    nas instâncias/armazenamento do DMS.
+  * Amazon CloudWatch: coleta centralizada de logs, métricas de DPU/latência e
+    alarmes de SLA dos jobs Glue, Step Functions e tarefas do DMS.
+  * Amazon SNS + Amazon SQS (DLQ): notificação proativa de falhas ou desvios de
+    Data Quality (SNS) e fila Dead-Letter (SQS) para retenção e reprocessamento
+    seguro de eventos que falharem após os retries.
+
+--------------------------------------------------------------------------------
+3. DECISÕES ARQUITETURAIS E TRADE-OFFS
+--------------------------------------------------------------------------------
+1) Log-based CDC (DMS + Binlog ROW) vs. Extração Incremental JDBC / Full Dump
+   - Por que DMS: uma carga incremental via `SELECT ... WHERE dt_atualizacao > X`
+     não captura `DELETE` físico (exigiria soft delete na origem) e perde
+     atualizações intermediárias ocorridas dentro do mesmo dia. Já um snapshot
+     full diário não escala para tabelas volumosas. O Log-based CDC resolve
+     ambos os limites com impacto mínimo no banco transacional.
+   - Flexibilidade batch: mesmo ingerindo via CDC no S3 Landing, o processamento
+     pesado (Glue) pode rodar em batch diário ou micro-batch via EventBridge,
+     equilibrando custo e latência.
+
+2) Apache Iceberg vs. Delta Lake (em stack 100% AWS-native)
+   - Ambos entregam ACID, `MERGE INTO`, Time Travel e Schema Evolution no Glue
+     5.0. O Apache Iceberg foi escolhido pela integração nativa mais profunda
+     no ecossistema AWS: leitura e escrita DML completas no Amazon Athena,
+     otimizadores gerenciados de tabela no Glue Data Catalog (compactação e
+     expiração de snapshots) e governança nativa com AWS Lake Formation.
+
+3) EventBridge + Step Functions vs. Apache Airflow Gerenciado (MWAA)
+   - O MWAA exige um ambiente provisionado contínuo (custo fixo mensal mesmo
+     sem pipelines em execução). Para este fluxo, EventBridge + Step Functions
+     entrega orquestração robusta, retries e observabilidade com modelo 100%
+     pay-per-use (FinOps).
+
+--------------------------------------------------------------------------------
+4. ALINHAMENTO AO AWS WELL-ARCHITECTED FRAMEWORK (6 PILARES)
+--------------------------------------------------------------------------------
+- Excelência Operacional : Infraestrutura 100% versionada via Terraform, testes
+  automatizados no GitHub Actions, observabilidade via CloudWatch/SNS e
+  separação limpa entre Plano de Dados e Plano de Plataforma.
+- Segurança              : Isolamento em VPC e Subnets Privadas, S3 Gateway
+  Endpoint (zero internet pública), credenciais no Secrets Manager, criptografia
+  KMS em repouso, IAM Least Privilege e controle granular LGPD no Lake Formation.
+- Confiabilidade         : Retries configurados no Step Functions e Glue, DLQ
+  em SQS, transações ACID e Time Travel no Iceberg, além de Quarentena de DQ
+  para evitar propagação de dados corrompidos.
+- Eficiência Performance : Formato colunar Parquet + Apache Iceberg (pruning de
+  partições/arquivos), particionamento por `anomesdia` e Auto Scaling no Glue 5.0.
+- Otimização de Custos   : Arquitetura serverless sem clusters ociosos (Glue,
+  Step Functions, EventBridge, Athena) e ausência de tráfego pago em NAT Gateway
+  para acesso ao S3 graças ao VPC Gateway Endpoint.
+- Sustentabilidade       : Computação efêmera sob demanda (Glue Auto Scaling),
+  processamento incremental via CDC/MERGE (evitando reprocessamentos full
+  desnecessários) e armazenamento otimizado em Parquet.

@@ -1,0 +1,56 @@
+================================================================================
+DESAFIO 5 - TESTES UNITÁRIOS (Pipeline ETL `1.ETL/script.py`)
+================================================================================
+
+Escopo Testado
+--------------
+Funções críticas do pipeline ETL (`1.ETL/script.py`):
+- `transform_bronze` (`standardize_nome_cliente`, `rename_telefone_column`, `add_partition_column`)
+- `transform_silver` (`deduplicate_clientes`, `clean_telefone`)
+- `validate_anomesdia`
+- `register_catalog_partition`
+
+Decisões para CI/CD (Pre-deploy Gate)
+-------------------------------------
+- Biblioteca padrão `unittest` (zero dependências extras) e 100% compatível com `pytest`.
+- Execução 100% isolada e em memória (`local[1]`, `spark.sql.catalogImplementation=in-memory`,
+  `spark.ui.enabled=false`), sem dependência de S3, AWS Glue Catalog ou arquivos externos.
+- Retorno determinístico de exit code (`0` = aprovado, `1` = bloqueia o deploy).
+
+Como Executar (Local ou CI/CD)
+------------------------------
+# Via Docker oficial Spark 3.5 (equivalente ao runtime AWS Glue 5.0):
+docker run --rm -v "${PWD}:/app" -w /app apache/spark:3.5.3-python3 /opt/spark/bin/spark-submit 5.TesteUnitario/unit_test.py
+
+# Via pytest (ex.: GitHub Actions / GitLab CI com relatório JUnit):
+pytest -v --junitxml=test-results.xml 5.TesteUnitario/unit_test.py
+
+--------------------------------------------------------------------------------
+RESULTADO DA EXECUÇÃO (apache/spark:3.5.3-python3 | Spark 3.5.3 | Java 11.0.24)
+--------------------------------------------------------------------------------
+test_clean_telefone_boundary_patterns (__main__.TestETLClientesUnit)
+Aceita estritamente `(NN)NNNNN-NNNN`; rejeita variações sutis e nulos. ... ok
+test_deduplicate_handles_null_dates_and_ties (__main__.TestETLClientesUnit)
+Prioriza datas válidas sobre nulos (desc_nulls_last) e garante 1 linha em empates. ... ok
+test_empty_dataframe_preserves_schema_end_to_end (__main__.TestETLClientesUnit)
+DataFrame vazio (0 linhas) passa por Bronze e Silver mantendo o contrato. ... ok
+test_missing_required_columns_raise_value_error (__main__.TestETLClientesUnit)
+Garante falha explícita (fail-fast) quando o contrato de colunas é quebrado. ... ok
+test_register_catalog_partition_executes_expected_ddl (__main__.TestETLClientesUnit)
+Gera e executa DDL idempotente O(1) para registro da partição no catálogo. ... ok
+test_register_catalog_partition_rejects_invalid_table_name (__main__.TestETLClientesUnit)
+Bloqueia nomes malformados / tentativa de SQL injection antes de chamar spark.sql. ... ok
+test_standardize_nome_preserves_null_and_handles_blank (__main__.TestETLClientesUnit)
+Nulos permanecem nulos; strings só com espaços viram string vazia. ... ok
+test_transform_bronze_happy_path (__main__.TestETLClientesUnit)
+Padroniza nome (UPPER/TRIM), renomeia telefone e cria partição anomesdia. ... ok
+test_transform_silver_deduplicates_latest_and_cleans_phone (__main__.TestETLClientesUnit)
+Mantém somente a última dt_atualizacao por cliente e higieniza telefones. ... ok
+test_validate_anomesdia_invalid_inputs_raise_value_error (__main__.TestETLClientesUnit)
+Rejeita formatos inválidos, datas inexistentes e tipos não-string. ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 22.807s
+
+OK
+Exit code: 0
